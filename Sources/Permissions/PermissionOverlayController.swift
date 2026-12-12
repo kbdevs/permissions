@@ -9,16 +9,17 @@ private final class FloatingOverlayPanel: NSPanel {
 
 @MainActor
 final class PermissionOverlayController {
-    static let panelSize = NSSize(width: 476, height: 104)
+    static let panelSize = NSSize(width: 508, height: 106)
 
     private var panel: FloatingOverlayPanel?
     private var state: PermissionOverlayState?
     private var trackingTimer: Timer?
     private var pollTimer: Timer?
+    private var workspaceObserver: NSObjectProtocol?
     private var lastAnchorFrame: CGRect?
     private var sourceLaunchOrigin: CGPoint?
     private var hasAnimatedEntrance = false
-    private var hidAfterAcceptedDrop = false
+    private var dropPauseUntil: Date = .distantPast
     private var launchGraceUntil: Date = .distantPast
 
     private var checkPermission: (() -> Bool)?
@@ -27,6 +28,12 @@ final class PermissionOverlayController {
 
     var isPresented: Bool {
         trackingTimer != nil || pollTimer != nil || (panel?.isVisible == true)
+    }
+
+    deinit {
+        if let observer = workspaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        }
     }
 
     func present(
@@ -44,8 +51,8 @@ final class PermissionOverlayController {
         self.onDismiss = onDismiss
         self.lastAnchorFrame = nil
         self.hasAnimatedEntrance = false
-        self.hidAfterAcceptedDrop = false
-        self.launchGraceUntil = Date().addingTimeInterval(2.4)
+        self.dropPauseUntil = .distantPast
+        self.launchGraceUntil = Date().addingTimeInterval(2.5)
 
         if let sourceWindowFrame {
             self.sourceLaunchOrigin = CGPoint(
@@ -62,14 +69,19 @@ final class PermissionOverlayController {
         let panel = buildPanel(state: overlayState)
         self.panel = panel
 
-        // Open System Settings to the target Privacy pane.
+        // Open System Settings to the target Privacy pane and force it to front.
         NSWorkspace.shared.open(pane.settingsURL)
+        activateSystemSettings()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            self?.activateSystemSettings()
+            self?.tickWindowTracking()
+        }
 
-        // Immediately position if System Settings is already open; otherwise tracking picks it up as it appears.
-        if let snapshot = SettingsWindowTracker.locateMainWindow(requireFrontmost: false) {
+        if let snapshot = SettingsWindowTracker.locateMainWindow(), !snapshot.isOccludedAtAnchor {
             showAndTrack(panel: panel, snapshot: snapshot, animateEntrance: true)
         }
 
+        startObservingWorkspace()
         startTrackingTimer()
         startPermissionPolling()
     }
@@ -106,6 +118,13 @@ final class PermissionOverlayController {
         }
     }
 
+    private func activateSystemSettings() {
+        NSRunningApplication
+            .runningApplications(withBundleIdentifier: SettingsWindowTracker.bundleIdentifier)
+            .first?
+            .activate(options: [.activateAllWindows])
+    }
+
     private func buildPanel(state: PermissionOverlayState) -> FloatingOverlayPanel {
         let panel = self.panel ?? FloatingOverlayPanel(
             contentRect: NSRect(origin: .zero, size: Self.panelSize),
@@ -136,9 +155,10 @@ final class PermissionOverlayController {
                 guard let self else { return }
                 self.state?.isDragging = false
                 if accepted {
-                    // Hide the drag bar right away so System Settings's "Quit & Reopen"
-                    // sheet or toggle row is completely unobstructed.
-                    self.hidAfterAcceptedDrop = true
+                    // Briefly step aside so System Settings's "Quit & Reopen" sheet or password
+                    // dialog is unobstructed; if permission is still missing afterward, the tracker
+                    // automatically brings the bar back onto System Settings.
+                    self.dropPauseUntil = Date().addingTimeInterval(1.6)
                     self.fadeOutPanelOnly()
                 }
                 self.checkPermissionNow()
@@ -155,9 +175,29 @@ final class PermissionOverlayController {
         return panel
     }
 
+    private func startObservingWorkspace() {
+        stopObservingWorkspace()
+        workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.tickWindowTracking()
+            }
+        }
+    }
+
+    private func stopObservingWorkspace() {
+        if let observer = workspaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            workspaceObserver = nil
+        }
+    }
+
     private func startTrackingTimer() {
         trackingTimer?.invalidate()
-        trackingTimer = Timer.scheduledTimer(withTimeInterval: 0.06, repeats: true) { [weak self] _ in
+        trackingTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.tickWindowTracking()
             }
@@ -178,28 +218,32 @@ final class PermissionOverlayController {
         trackingTimer = nil
         pollTimer?.invalidate()
         pollTimer = nil
+        stopObservingWorkspace()
     }
 
     private func tickWindowTracking() {
         guard let panel, let state, !state.isGranted else { return }
-        if state.isDragging || hidAfterAcceptedDrop {
+        if state.isDragging {
+            return
+        }
+
+        if Date() < dropPauseUntil {
             return
         }
 
         let inGrace = Date() < launchGraceUntil
-        let settingsFrontmost = SettingsWindowTracker.isSystemSettingsFrontmost
-        let selfFrontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier
-
-        if !settingsFrontmost && !selfFrontmost && !inGrace {
-            if panel.isVisible {
+        guard let snapshot = SettingsWindowTracker.locateMainWindow() else {
+            if panel.isVisible && !inGrace {
                 panel.orderOut(nil)
             }
             return
         }
 
-        guard let snapshot = SettingsWindowTracker.locateMainWindow(requireFrontmost: false) else {
-            if !inGrace && !SettingsWindowTracker.isSystemSettingsRunning {
-                dismiss(reactivateHostApp: false)
+        // Step aside while a modal dialog (e.g. "Quit & Reopen" or auth sheet) is active on
+        // System Settings, or when another app's window actually covers System Settings.
+        if snapshot.hasModalSheet || snapshot.isOccludedAtAnchor {
+            if panel.isVisible {
+                panel.orderOut(nil)
             }
             return
         }
@@ -221,6 +265,7 @@ final class PermissionOverlayController {
             let startOrigin = computeEntranceOrigin(target: targetFrame)
             panel.setFrame(NSRect(origin: startOrigin, size: Self.panelSize), display: true)
             panel.alphaValue = 0
+            panel.level = .floating
             panel.orderFrontRegardless()
 
             NSAnimationContext.runAnimationGroup { context in
@@ -236,6 +281,7 @@ final class PermissionOverlayController {
             lastAnchorFrame = targetFrame
             panel.setFrame(targetFrame, display: true)
             panel.alphaValue = 0
+            panel.level = .floating
             panel.orderFrontRegardless()
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.16
@@ -244,6 +290,10 @@ final class PermissionOverlayController {
             }
             return
         }
+
+        // Always keep the floating bar ordered above System Settings while Settings is visible.
+        panel.level = .floating
+        panel.orderFrontRegardless()
 
         if let previous = lastAnchorFrame,
            abs(previous.minX - targetFrame.minX) < 1,
@@ -259,8 +309,6 @@ final class PermissionOverlayController {
         guard let source = sourceLaunchOrigin else {
             return CGPoint(x: target.minX, y: target.minY - 18)
         }
-        // Glide noticeably from the direction of the host app window toward System Settings
-        // without flying excessively far across ultra-wide displays.
         let dx = max(-140, min(140, source.x - target.minX))
         let dy = max(-90, min(90, source.y - target.minY))
         return CGPoint(x: (target.minX + dx).rounded(), y: (target.minY + dy).rounded())

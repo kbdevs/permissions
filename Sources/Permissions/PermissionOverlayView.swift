@@ -162,16 +162,24 @@ struct PermissionOverlayView: View {
     }
 
     private var instructionText: Text {
-        Text("Drag ")
-            .foregroundStyle(secondaryTextColor)
-            + Text(state.hostApp.displayName)
-            .fontWeight(.semibold)
-            .foregroundStyle(primaryTextColor)
-            + Text(" to the list above to allow ")
-            .foregroundStyle(secondaryTextColor)
-            + Text(state.pane.title)
-            .fontWeight(.semibold)
-            .foregroundStyle(primaryTextColor)
+        var result = AttributedString("Drag ")
+        result.foregroundColor = secondaryTextColor
+
+        var appName = AttributedString(state.hostApp.displayName)
+        appName.font = .system(size: 13, weight: .semibold)
+        appName.foregroundColor = primaryTextColor
+        result.append(appName)
+
+        var middle = AttributedString(" to the list above to allow ")
+        middle.foregroundColor = secondaryTextColor
+        result.append(middle)
+
+        var paneTitle = AttributedString(state.pane.title)
+        paneTitle.font = .system(size: 13, weight: .semibold)
+        paneTitle.foregroundColor = primaryTextColor
+        result.append(paneTitle)
+
+        return Text(result)
     }
 
     private var primaryTextColor: Color {

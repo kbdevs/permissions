@@ -24,14 +24,13 @@ final class PermissionsTests: XCTestCase {
     func testOverlayAnchorsInsideSettingsDetailPane() {
         let screen = CGRect(x: 0, y: 0, width: 1512, height: 945)
         let settings = CGRect(x: 120, y: 160, width: 715, height: 640)
-        let size = CGSize(width: 476, height: 104)
+        let size = CGSize(width: 508, height: 106)
 
         let frame = SettingsWindowTracker.overlayFrame(for: settings, visibleFrame: screen, panelSize: size)
 
         XCTAssertEqual(frame.size, size)
         XCTAssertEqual(frame.maxX, settings.maxX - 14)
-        XCTAssertGreaterThanOrEqual(settings.maxY - frame.maxY, 240)
-        XCTAssertGreaterThanOrEqual(frame.minY, settings.minY)
+        XCTAssertEqual(frame.minY, settings.minY + 18)
         XCTAssertTrue(screen.contains(frame))
     }
 
