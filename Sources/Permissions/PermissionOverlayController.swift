@@ -9,7 +9,7 @@ private final class FloatingOverlayPanel: NSPanel {
 
 @MainActor
 final class PermissionOverlayController {
-    static let panelSize = NSSize(width: 508, height: 106)
+    nonisolated static let panelSize = NSSize(width: 508, height: 106)
 
     private var panel: FloatingOverlayPanel?
     private var state: PermissionOverlayState?
